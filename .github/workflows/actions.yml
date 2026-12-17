@@ -8,7 +8,19 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: "30 6 * * *" # 12:00 PM IST (06:30 UTC)
+    # Main daily run: 12:00 PM IST (06:30 UTC).
+    - cron: "30 6 * * *"
+    # Backup runs: GitHub sometimes starts scheduled runs hours late or skips them,
+    # and a run can fail (site down, login error). These only do the work if
+    # today's data hasn't been saved yet; otherwise they finish in seconds.
+    - cron: "30 9 * * *"   # 3:00 PM IST
+    - cron: "30 13 * * *"  # 7:00 PM IST
+
+# Never run two scrapes at once: a later run waits for the current one to finish
+# (then sees today's data is saved and skips) instead of overlapping with it.
+concurrency:
+  group: daily-scrape
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -18,19 +30,45 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 50
+
+      - name: Check whether today's data is already saved
+        id: check
+        run: |
+          # "Today" starts at 06:00 UTC (11:30 AM IST), just before the main run.
+          # A late run from the day before that saved after midnight doesn't count.
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "Manual run: always runs."
+            echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          now=$(date -u +%s)
+          day_start=$(date -u -d "$(date -u +%F) 06:00" +%s)
+          [ "$now" -lt "$day_start" ] && day_start=$((day_start - 86400))
+          last=$(git log -1 --grep="Generated output file from workflow" --format=%ct || true)
+          echo "Last saved data: $(date -u -d @${last:-0}) | today's window starts: $(date -u -d @$day_start)"
+          if [ -n "$last" ] && [ "$last" -ge "$day_start" ]; then
+            echo "Today's data is already saved; skipping this backup run."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup python
+        if: steps.check.outputs.skip != 'true'
         uses: actions/setup-python@v6
         with:
           python-version: "3.14"
           cache: "pip"
 
       - name: Install Dependencies
+        if: steps.check.outputs.skip != 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Execute Entrypoint
+        if: steps.check.outputs.skip != 'true'
         env:
           MY_USERNAME: ${{ secrets.MY_USERNAME }}
           MY_PASSWORD: ${{ secrets.MY_PASSWORD }}
@@ -39,12 +77,14 @@ jobs:
         run: python main.py
 
       - name: Get latest changes before saving
+        if: steps.check.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git pull --rebase --autostash origin ${{ github.ref_name }}
 
       - name: Commit and push changes
+        if: steps.check.outputs.skip != 'true'
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "Generated output file from workflow"
