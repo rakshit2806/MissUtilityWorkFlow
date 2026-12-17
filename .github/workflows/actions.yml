@@ -2,12 +2,19 @@ name: Run Script
 
 on:
   workflow_dispatch:
+    inputs:
+      full_refresh:
+        description: "Re-open every ticket, including closed ones (slow)"
+        type: boolean
+        default: false
   schedule:
     - cron: "30 6 * * *" # 12:00 PM IST (06:30 UTC)
 
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # GitHub stops jobs at 6 hours; the script stops opening tickets at 5 hours and saves.
+    timeout-minutes: 350
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -27,6 +34,8 @@ jobs:
         env:
           MY_USERNAME: ${{ secrets.MY_USERNAME }}
           MY_PASSWORD: ${{ secrets.MY_PASSWORD }}
+          MAX_SCRAPE_MINUTES: "300"
+          FULL_REFRESH: ${{ inputs.full_refresh && 'true' || 'false' }}
         run: python main.py
 
       - name: Get latest changes before saving

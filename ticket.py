@@ -270,15 +270,17 @@ def show_all_entries(driver: WebDriver, table_id: str = "ExcavatorTicketTable", 
 
 
 from time import sleep
-def wait_loading_finish(driver: WebDriver):
-    print("waiting data to finish loading, sleeping 5 minutes.")
-    sleep(5*60)
-    wait_loading = WebDriverWait(driver, 5*60)
+def wait_loading_finish(driver: WebDriver, min_wait: int = 30, max_wait: int = 10*60):
+    """Wait for the ticket list to load: at least min_wait seconds, then until the
+    loading overlay is gone (at most max_wait seconds), instead of a fixed 5-minute sleep."""
+    print(f"waiting for data to finish loading (min {min_wait}s, max {max_wait}s).")
+    sleep(min_wait)
+    wait_loading = WebDriverWait(driver, max_wait)
     loading_locator = (By.XPATH, '//*[@id="loading_block"]')
     try:
         wait_loading.until(EC.invisibility_of_element_located(loading_locator))
     except TimeoutException:
-        pass
+        print("loading overlay still visible after max wait, continuing anyway.")
 
 
 def get_main_data(driver: WebDriver) -> list[dict]:
@@ -315,48 +317,53 @@ def get_main_data(driver: WebDriver) -> list[dict]:
     return data
 
 
-def get_ticket_data(driver: WebDriver, data: list[dict]) -> list[dict]:
+def get_ticket_data(driver: WebDriver, data: list[dict], deadline: Optional[float] = None) -> tuple[list[dict], list[dict]]:
+    """Open each ticket page and read its details.
+    Stops when `deadline` (a time.time() value) is reached and returns
+    (scraped tickets, tickets not reached) so the caller can still save its work."""
+    from time import time
     tickets_data = []
     wait = WebDriverWait(driver, 4)
-    print(f"scraping {len(data)} non-expired tickets.")
-    for ticket in data:
-        print(ticket.get("id_ticket"))
+    print(f"scraping {len(data)} tickets.")
+    for n, ticket in enumerate(data):
+        if deadline and time() > deadline:
+            print(f"time budget reached after {n} tickets; {len(data) - n} left for the next run.")
+            return tickets_data, data[n:]
+        print(f"[{n + 1}/{len(data)}] {ticket.get('id_ticket')}")
         ticket_data = dict()
         ticket_data.update(ticket)
-        driver.get(ticket["url"])
-        print(f"{ticket['url']}")
-        delay(1, 3)
-        click_btn(wait,'/html/body/div[6]/div[3]/div/button')
-        job_name_elm = get_text(wait, '//*[@id="tktRem"]')
-        if not job_name_elm:
-            print("jobname not found")
-        print("job: ", job_name_elm)
+        try:
+            driver.get(ticket["url"])
+            delay(0.3, 0.8)
+            click_btn(wait,'/html/body/div[6]/div[3]/div/button')
+            job_name_elm = get_text(wait, '//*[@id="tktRem"]')
+            if not job_name_elm:
+                print("jobname not found")
 
-        elm = get_text(wait, '//*[@id="collapsable1"]/div[2]/div[1]/span')
+            elm = get_text(wait, '//*[@id="collapsable1"]/div[2]/div[1]/span')
 
-        if elm:
-            is_update_of = elm.lower() == 'update of'
-            if is_update_of:
-                update_of = get_text(wait, '//*[@id="collapsable1"]/div[2]/div[2]/a/span')
-                ticket_data.update(former_id_ticket=update_of)
-        #ticket_type = get_text(wait,'//*[@id="collapsable1"]/div[last()]/div[2]')
-        #if ticket_type:
-        #    ticket_type = ticket_type.replace("\n", " ")
-        status_history_elm = find_elements(wait, '//*[@id="DistrictNotificationTable"]/tbody/tr')
-        print(status_history_elm)
-        if status_history_elm:
-            history = []
-            for row in status_history_elm:
-                sh = dict()
-                district = row.find_element(By.XPATH,'./td[1]').text
-                status = row.find_element(By.XPATH,'./td[last()]').text
-                sh[district] = status
-                history.append(sh)
-            ticket_data.update(status_history=history)
-        ticket_data.update(job_name=job_name_elm)
+            if elm:
+                is_update_of = elm.lower() == 'update of'
+                if is_update_of:
+                    update_of = get_text(wait, '//*[@id="collapsable1"]/div[2]/div[2]/a/span')
+                    ticket_data.update(former_id_ticket=update_of)
+            status_history_elm = find_elements(wait, '//*[@id="DistrictNotificationTable"]/tbody/tr')
+            if status_history_elm:
+                history = []
+                for row in status_history_elm:
+                    sh = dict()
+                    district = row.find_element(By.XPATH,'./td[1]').text
+                    status = row.find_element(By.XPATH,'./td[last()]').text
+                    sh[district] = status
+                    history.append(sh)
+                ticket_data.update(status_history=history)
+            ticket_data.update(job_name=job_name_elm)
+        except Exception as e:
+            # One bad ticket page should not lose the whole run.
+            print(f"error reading ticket {ticket.get('id_ticket')}: {e!r}")
+            ticket_data["scrape_failed"] = True
         tickets_data.append(ticket_data)
-        print("FInish")
-    return tickets_data
+    return tickets_data, []
 
 
 def normalize(tickets: list[dict]) -> list[dict]:
