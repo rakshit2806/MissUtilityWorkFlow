@@ -73,6 +73,10 @@ def setup_driver(headless: bool = False) -> WebDriver:
     options.add_argument(f"--user-agent={ua}")
     options.add_argument("--window-size=1920,1080")
     service = Service(ChromeDriverManager(chrome_type=ChromeType.CHROMIUM).install())
-    return webdriver.Chrome(service=service, options=options)
+    driver = webdriver.Chrome(service=service, options=options)
+    # Selenium gives up on the browser after 120 s by default. The ticket list page
+    # (~1,900 rows) can keep Chrome busy longer than that, so allow up to 10 minutes.
+    driver.command_executor._client_config.timeout = 600
+    return driver
 
 

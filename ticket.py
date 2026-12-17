@@ -145,6 +145,18 @@ def set_state(driver: WebDriver, state: str = "DC", timeout: int = 120) -> bool:
         print(f"WARNING: no dropdown has a {state!r} option")
         return False
     sel, texts = candidates[0]
+
+    # If the page already shows this state, don't select it again: re-selecting fires
+    # setStateForSearch(), which reloads the whole ticket list, and with ~1,900 tickets
+    # that froze the browser for over 2 minutes (runs on 16 and 17 Dec crashed here).
+    try:
+        already = Select(sel).first_selected_option.text.strip()
+    except Exception:
+        already = ""
+    if _is_state_match(already, state):
+        print(f"state already set to {already!r}; not re-selecting.")
+        return True
+
     sel_id = sel.get_attribute("id")
     sel_name = sel.get_attribute("name") or sel_id or "selState"
     target = next(t for t in texts if _is_state_match(t, state))
@@ -155,7 +167,11 @@ def set_state(driver: WebDriver, state: str = "DC", timeout: int = 120) -> bool:
 
     def done():
         _sleep(8)
-        now = current_states()
+        try:
+            now = current_states()
+        except Exception as e:
+            print(f"  could not read dropdowns yet ({type(e).__name__}); page may still be loading.")
+            return False
         print(f"  url now: {driver.current_url} | dropdowns show: {now}")
         return any(_is_state_match(t, state) for t in now)
 
